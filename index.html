@@ -1,1220 +1,771 @@
-/**
- * ============================================================================
- * App.jsx — CUMULATIVE GPA TRACKER (Main & Only Component)
- * ============================================================================
- *
- * PURPOSE:
- * A personal academic tracker that lets you add completed modules (courses),
- * stores them in the browser's localStorage, and calculates both per-term
- * and cumulative GPA automatically.
- *
- * HOW IT WORKS:
- * 1. You fill in: course name, course code, letter grade, and term.
- * 2. The app converts the letter grade to a grade point (e.g. A+ = 4.3).
- * 3. It stores every course in localStorage (persists across page refreshes
- *    and browser restarts — data lives on YOUR device only).
- * 4. Courses are grouped by term and displayed chronologically.
- * 5. Each term card shows: term GPA + running cumulative GPA.
- * 6. You can edit or delete any course — GPA recalculates instantly.
- *
- * GRADE SCALE (matches the provided grading table):
- *   A+ = 4.3   A = 4.0   A- = 3.7
- *   B+ = 3.3   B = 3.0   B- = 2.7
- *   C+ = 2.3   C = 2.0   C- = 1.7
- *   D+ = 1.3   D = 1.0   F  = 0.0
- *
- * TERMS AVAILABLE:
- *   4-year degree starting AY 25/26, 2 terms per year = 8 terms total.
- *   AY 25/26 T1 & T2, AY 26/27 T1 & T2, AY 27/28 T1 & T2, AY 28/29 T1 & T2
- *
- * DATA STORAGE:
- *   All data is stored in localStorage under the key "gpa-courses".
- *   localStorage is a browser API that stores key-value pairs as strings.
- *   Data persists until the user clears it manually or clears browser data.
- *   No server, no database, no account needed — 100% client-side.
- * ============================================================================
- */
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPA Tracker</title>
 
-import { useState, useEffect, useRef } from "react";
+  <!-- Load Google Fonts: DM Sans for body text, JetBrains Mono for numbers -->
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,300;9..40,500;9..40,700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
 
-/* ==========================================================================
-   CONSTANTS
-   ========================================================================== */
+  <style>
+    /* === RESET: remove default margins/padding on all elements === */
+    * { box-sizing: border-box; margin: 0; padding: 0; }
 
-/**
- * GRADE_MAP
- * ---------
- * Maps every possible letter grade to its numeric grade point value.
- * This is the single source of truth for grade-to-point conversion.
- *
- * When we calculate GPA, we look up each course's grade in this object:
- *   GRADE_MAP["A+"] → 4.3
- *   GRADE_MAP["B+"] → 3.3
- *   GRADE_MAP["F"]  → 0
- *
- * Cumulative GPA = sum of all grade points ÷ number of courses.
- */
-const GRADE_MAP = {
-  "A+": 4.3,
-  A: 4.0,
-  "A-": 3.7,
-  "B+": 3.3,
-  B: 3.0,
-  "B-": 2.7,
-  "C+": 2.3,
-  C: 2.0,
-  "C-": 1.7,
-  "D+": 1.3,
-  D: 1.0,
-  F: 0,
-};
-
-/**
- * GRADES
- * ------
- * An array of all letter grade strings, derived from GRADE_MAP's keys.
- * Used to populate the grade dropdown in the form.
- * Result: ["A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D+", "D", "F"]
- */
-const GRADES = Object.keys(GRADE_MAP);
-
-/**
- * TERMS
- * -----
- * All 8 academic terms across a 4-year degree starting AY 25/26.
- * Each academic year has Term 1 (T1) and Term 2 (T2).
- * These are the only options in the term dropdown.
- */
-const TERMS = [
-  "AY 25/26 T1",
-  "AY 25/26 T2",
-  "AY 26/27 T1",
-  "AY 26/27 T2",
-  "AY 27/28 T1",
-  "AY 27/28 T2",
-  "AY 28/29 T1",
-  "AY 28/29 T2",
-];
-
-/**
- * TERM_ORDER
- * ----------
- * Maps each term string to its chronological index (0–7).
- * Used to sort terms in the correct order when displaying them.
- *
- * Object.fromEntries() converts an array of [key, value] pairs into an object:
- *   "AY 25/26 T1" → 0
- *   "AY 25/26 T2" → 1
- *   "AY 26/27 T1" → 2
- *   ... and so on
- */
-const TERM_ORDER = Object.fromEntries(TERMS.map((t, i) => [t, i]));
-
-/** Font family constants for consistent typography throughout the app */
-const fontHeading = "'DM Sans', sans-serif";
-const fontMono = "'JetBrains Mono', monospace";
-
-/* ==========================================================================
-   HELPER FUNCTIONS
-   ========================================================================== */
-
-/**
- * gradeColor(grade)
- * -----------------
- * Returns a hex color based on how high or low the grade is.
- * Used to color the grade "pill" badge next to each course.
- *
- * @param {string} grade - A letter grade like "A+", "B-", "F"
- * @returns {string} A hex color code
- *
- * Examples:
- *   gradeColor("A+") → "#059669" (green)
- *   gradeColor("B+") → "#2563eb" (blue)
- *   gradeColor("F")  → "#dc2626" (red)
- */
-const gradeColor = (grade) => {
-  const pt = GRADE_MAP[grade];
-  if (pt >= 4.0) return "#059669"; // green — A range
-  if (pt >= 3.3) return "#2563eb"; // blue — B+ and above
-  if (pt >= 2.7) return "#7c3aed"; // purple — B- and above
-  if (pt >= 2.0) return "#d97706"; // amber — C range
-  if (pt >= 1.0) return "#ea580c"; // orange — D range
-  return "#dc2626"; // red — F
-};
-
-/**
- * gradeBg(grade)
- * --------------
- * Returns a LIGHT background tint that pairs with the grade color.
- * Creates a subtle colored background behind the grade pill badge.
- *
- * @param {string} grade - A letter grade
- * @returns {string} A light hex color for the background
- */
-const gradeBg = (grade) => {
-  const pt = GRADE_MAP[grade];
-  if (pt >= 4.0) return "#ecfdf5"; // light green
-  if (pt >= 3.3) return "#eff6ff"; // light blue
-  if (pt >= 2.7) return "#f5f3ff"; // light purple
-  if (pt >= 2.0) return "#fffbeb"; // light amber
-  if (pt >= 1.0) return "#fff7ed"; // light orange
-  return "#fef2f2"; // light red
-};
-
-/* ==========================================================================
-   REUSABLE STYLE OBJECTS
-   ==========================================================================
-   Defined outside the component so they're created once (not on every render).
-   These are passed as the `style` prop on form elements.
-*/
-
-/** Style for form field labels (COURSE NAME, COURSE CODE, etc.) */
-const labelStyle = {
-  display: "block",
-  fontSize: 12,
-  fontWeight: 600,
-  color: "#64748b",
-  marginBottom: 5,
-  textTransform: "uppercase",
-  letterSpacing: "0.04em",
-};
-
-/** Style for text inputs and select dropdowns */
-const inputStyle = {
-  width: "100%",
-  padding: "9px 12px",
-  border: "1px solid #e2e8f0",
-  borderRadius: 8,
-  fontSize: 14,
-  fontFamily: "'DM Sans', sans-serif",
-  color: "#1e293b",
-  background: "#fafaf9",
-  transition: "all 0.2s",
-};
-
-/* ==========================================================================
-   MAIN COMPONENT: GPATracker
-   ========================================================================== */
-
-function App() {
-  /* -----------------------------------------------------------------------
-     STATE VARIABLES
-     -----------------------------------------------------------------------
-     React's useState hook creates a piece of state + a function to update it.
-     When state changes, React re-renders the component with the new values.
-  */
-
-  /**
-   * courses — The core data. An array of course objects.
-   *
-   * Each object has this shape:
-   * {
-   *   id: 1711234567890,           // unique ID (timestamp when created)
-   *   name: "Database Management",  // full course name
-   *   code: "IS112",               // short code (always uppercase)
-   *   grade: "A+",                 // letter grade
-   *   term: "AY 25/26 T1"         // when it was taken
-   * }
-   *
-   * This array is what gets saved to localStorage and what all
-   * GPA calculations are derived from.
-   */
-  const [courses, setCourses] = useState([]);
-
-  /**
-   * Form field states — one for each input in the "Add Course" form.
-   * These are "controlled components": the input's value is always
-   * synced with React state via onChange handlers.
-   */
-  const [courseName, setCourseName] = useState(""); // e.g. "Database Management"
-  const [courseCode, setCourseCode] = useState(""); // e.g. "IS112"
-  const [grade, setGrade] = useState(""); // e.g. "A+"
-  const [term, setTerm] = useState(""); // e.g. "AY 25/26 T1"
-
-  /**
-   * UI state flags that control what's visible on screen.
-   */
-  const [loading, setLoading] = useState(true); // shows spinner while loading from localStorage
-  const [editingId, setEditingId] = useState(null); // if not null, we're editing this course's ID
-  const [deleteConfirm, setDeleteConfirm] = useState(null); // ID of course pending delete confirmation
-  const [toast, setToast] = useState(null); // message string for the toast popup, or null
-  const [resetConfirm, setResetConfirm] = useState(false); // shows "are you sure?" for reset all
-
-  /**
-   * formRef — A React ref attached to the form card <div>.
-   * We use this to scroll the form into view when the user clicks
-   * "Edit" on a course that might be off-screen.
-   */
-  const formRef = useRef(null);
-
-  /* -----------------------------------------------------------------------
-     LOAD SAVED DATA ON MOUNT
-     -----------------------------------------------------------------------
-     useEffect with an empty dependency array [] runs ONCE when the
-     component first appears on screen (mounts).
-
-     We read the "gpa-courses" key from localStorage. If data exists,
-     we parse the JSON string back into an array and set it as state.
-     If no data exists (first visit), we just keep the empty array.
-  */
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem("gpa-courses");
-      if (saved) {
-        setCourses(JSON.parse(saved));
-      }
-    } catch (e) {
-      console.error("Error loading saved courses:", e);
-    }
-    setLoading(false); // done loading, hide the spinner
-  }, []);
-
-  /* -----------------------------------------------------------------------
-     SAVE HELPER
-     -----------------------------------------------------------------------
-     Every time we modify the courses array (add, edit, delete), we call
-     this function. It updates React state AND writes to localStorage
-     so the data survives page refreshes.
-
-     localStorage.setItem() only accepts strings, so we JSON.stringify()
-     the array before storing it.
-  */
-  const saveCourses = (updated) => {
-    setCourses(updated);
-    try {
-      localStorage.setItem("gpa-courses", JSON.stringify(updated));
-    } catch (e) {
-      console.error("Failed to save:", e);
-    }
-  };
-
-  /* -----------------------------------------------------------------------
-     TOAST NOTIFICATION
-     -----------------------------------------------------------------------
-     Shows a small dark popup at the bottom of the screen with a message
-     like "Course added" or "Course removed". Auto-hides after 2.2 seconds.
-  */
-  const showToast = (msg) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 2200);
-  };
-
-  /* -----------------------------------------------------------------------
-     FORM ACTIONS
-     ----------------------------------------------------------------------- */
-
-  /**
-   * handleSubmit()
-   * Called when the user clicks "Add Course" or "Save Changes".
-   *
-   * Two modes:
-   *   - ADD mode (editingId is null): creates a new course object with
-   *     Date.now() as a unique ID, appends it to the array.
-   *   - EDIT mode (editingId is set): finds the matching course by ID
-   *     and updates its fields using .map().
-   *
-   * After either action, the form fields are cleared.
-   */
-  const handleSubmit = () => {
-    // All 4 fields must be filled — if any is empty, do nothing
-    if (!courseName.trim() || !courseCode.trim() || !grade || !term) return;
-
-    if (editingId !== null) {
-      // === EDIT MODE ===
-      // .map() creates a new array where the matching course is updated
-      // and all other courses are left unchanged (...c spread keeps original data)
-      const updated = courses.map((c) =>
-        c.id === editingId
-          ? {
-              ...c,
-              name: courseName.trim(),
-              code: courseCode.trim().toUpperCase(),
-              grade,
-              term,
-            }
-          : c
-      );
-      saveCourses(updated);
-      setEditingId(null); // exit edit mode
-      showToast("Course updated");
-    } else {
-      // === ADD MODE ===
-      // Date.now() returns milliseconds since Jan 1 1970 — guaranteed unique
-      // unless two courses are added in the same millisecond (basically impossible)
-      const newCourse = {
-        id: Date.now(),
-        name: courseName.trim(),
-        code: courseCode.trim().toUpperCase(),
-        grade,
-        term,
-      };
-      // Spread existing courses + append the new one
-      saveCourses([...courses, newCourse]);
-      showToast("Course added");
+    /* === BODY: base font, background color, padding === */
+    body {
+      font-family: 'DM Sans', sans-serif;
+      background: #fafaf9;
+      color: #1e293b;
+      -webkit-font-smoothing: antialiased;
+      padding: 24px 16px 80px;
+      min-height: 100vh;
     }
 
-    // Clear the form
-    setCourseName("");
-    setCourseCode("");
-    setGrade("");
-    setTerm("");
-  };
+    /* === CONTAINER: centers content, max width 720px === */
+    .container { max-width: 720px; margin: 0 auto; }
 
-  /**
-   * startEdit(course)
-   * Called when the user clicks the ✏️ button on a course row.
-   * Populates the form with that course's existing data so the user
-   * can modify it. Also scrolls the form into view.
-   */
-  const startEdit = (c) => {
-    setEditingId(c.id);
-    setCourseName(c.name);
-    setCourseCode(c.code);
-    setGrade(c.grade);
-    setTerm(c.term);
-    // Smooth-scroll the form card into the viewport
-    formRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
+    /* === ANIMATIONS === */
+    @keyframes slideUp {
+      from { opacity: 0; transform: translateY(16px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes toastSlide {
+      from { opacity: 0; transform: translateY(16px) scale(0.96); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
 
-  /**
-   * cancelEdit()
-   * Exits edit mode and clears the form without saving any changes.
-   */
-  const cancelEdit = () => {
-    setEditingId(null);
-    setCourseName("");
-    setCourseCode("");
-    setGrade("");
-    setTerm("");
-  };
+    /* === HEADER: title + subtitle on left, GPA badge on right === */
+    .header {
+      margin-bottom: 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    .header h1 {
+      font-size: 28px;
+      font-weight: 700;
+      color: #0f172a;
+      letter-spacing: -0.02em;
+    }
+    .header .subtitle { font-size: 14px; color: #94a3b8; margin-top: 4px; }
 
-  /**
-   * deleteCourse(id)
-   * Removes a course from the array using .filter() — keeps every
-   * course whose ID does NOT match the one being deleted.
-   * Only called after the user confirms by clicking "Yes".
-   */
-  const deleteCourse = (id) => {
-    saveCourses(courses.filter((c) => c.id !== id));
-    setDeleteConfirm(null);
-    showToast("Course removed");
-  };
+    /* === CUMULATIVE GPA BADGE: gradient card showing overall GPA === */
+    .cum-badge {
+      background: linear-gradient(135deg, #4f46e5, #6366f1);
+      color: white;
+      border-radius: 14px;
+      padding: 14px 22px;
+      text-align: center;
+      min-width: 140px;
+      box-shadow: 0 4px 16px rgba(99,102,241,0.25);
+      display: none; /* hidden until courses exist */
+    }
+    .cum-badge.visible { display: block; }
+    .cum-badge .label {
+      font-size: 11px; font-weight: 500;
+      text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.85;
+    }
+    .cum-badge .value {
+      font-size: 32px; font-weight: 700;
+      font-family: 'JetBrains Mono', monospace;
+      line-height: 1.2; margin-top: 2px;
+    }
+    .cum-badge .count { font-size: 11px; opacity: 0.7; margin-top: 2px; }
 
-  /**
-   * resetAll()
-   * Nuclear option — deletes ALL courses and removes the localStorage key.
-   * Only triggered after the user clicks "Reset All Data" then "Confirm".
-   */
-  const resetAll = () => {
-    setCourses([]);
-    localStorage.removeItem("gpa-courses");
-    setResetConfirm(false);
-    showToast("All data cleared");
-  };
+    /* === CARD: shared white card style === */
+    .card {
+      background: white;
+      border-radius: 14px;
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+      overflow: hidden;
+    }
 
-  /* -----------------------------------------------------------------------
-     GPA CALCULATIONS
-     -----------------------------------------------------------------------
-     All of these are derived from the `courses` state array.
-     They recalculate automatically every time courses changes
-     because React re-runs the component function on state change.
-  */
+    /* === FORM CARD: the add/edit course form === */
+    .form-card { padding: 24px; margin-bottom: 28px; }
+    .form-card h2 { font-size: 16px; font-weight: 600; color: #1e293b; margin-bottom: 18px; }
 
-  /**
-   * CUMULATIVE GPA
-   * The average of every single course's grade points.
-   *
-   * .reduce() sums up all grade points:
-   *   [A+(4.3), B+(3.3)] → 4.3 + 3.3 = 7.6
-   * Then divide by count:
-   *   7.6 / 2 = 3.80
-   *
-   * If no courses exist, default to 0 (avoid division by zero).
-   */
-  const cumulativeGPA = courses.length
-    ? courses.reduce((sum, c) => sum + GRADE_MAP[c.grade], 0) / courses.length
-    : 0;
+    /* === FORM GRID: 2 columns for the 4 input fields === */
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 
-  /**
-   * GROUP COURSES BY TERM
-   * Creates an object like:
-   * {
-   *   "AY 25/26 T1": [course1, course2],
-   *   "AY 25/26 T2": [course3],
-   *   "AY 26/27 T1": [course4, course5, course6]
-   * }
-   *
-   * We loop through every course and push it into the array
-   * corresponding to its term. If the array doesn't exist yet,
-   * we create it first.
-   */
-  const termGroups = {};
-  courses.forEach((c) => {
-    if (!termGroups[c.term]) termGroups[c.term] = [];
-    termGroups[c.term].push(c);
-  });
+    /* === LABELS: uppercase small text above each field === */
+    label {
+      display: block; font-size: 12px; font-weight: 600;
+      color: #64748b; margin-bottom: 5px;
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }
 
-  /**
-   * SORT TERMS CHRONOLOGICALLY
-   * Object.keys(termGroups) gives us the term strings in no particular order.
-   * We sort them using TERM_ORDER so "AY 25/26 T1" (0) comes before
-   * "AY 25/26 T2" (1), which comes before "AY 26/27 T1" (2), etc.
-   *
-   * The ?? 99 is a fallback — if somehow a term isn't in TERM_ORDER,
-   * it gets pushed to the end.
-   */
-  const sortedTerms = Object.keys(termGroups).sort(
-    (a, b) => (TERM_ORDER[a] ?? 99) - (TERM_ORDER[b] ?? 99)
-  );
+    /* === INPUTS & SELECTS: shared field styling === */
+    input, select {
+      width: 100%; padding: 9px 12px;
+      border: 1px solid #e2e8f0; border-radius: 8px;
+      font-size: 14px; font-family: 'DM Sans', sans-serif;
+      color: #1e293b; background: #fafaf9; transition: all 0.2s;
+    }
+    input:focus, select:focus {
+      outline: none; border-color: #6366f1;
+      box-shadow: 0 0 0 3px rgba(99,102,241,0.12);
+    }
+    select { cursor: pointer; }
 
-  /**
-   * getTermGPA(termCourses)
-   * Calculates the GPA for just one term's courses.
-   * Same formula as cumulative, but only using courses from that term.
-   */
-  const getTermGPA = (termCourses) =>
-    termCourses.reduce((sum, c) => sum + GRADE_MAP[c.grade], 0) /
-    termCourses.length;
+    /* === BUTTONS === */
+    .btn-row { display: flex; gap: 10px; margin-top: 18px; }
+    .btn-primary {
+      padding: 10px 24px; background: #cbd5e1; color: white;
+      border: none; border-radius: 9px; font-size: 14px;
+      font-weight: 600; font-family: 'DM Sans', sans-serif;
+      cursor: not-allowed; transition: all 0.2s;
+    }
+    .btn-primary.active { background: #4f46e5; cursor: pointer; }
+    .btn-primary.active:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .btn-cancel {
+      padding: 10px 18px; background: transparent; color: #64748b;
+      border: 1px solid #e2e8f0; border-radius: 9px; font-size: 14px;
+      font-weight: 500; font-family: 'DM Sans', sans-serif;
+      cursor: pointer; display: none;
+    }
+    .btn-cancel:hover { background: #f1f5f9; }
 
-  /**
-   * RUNNING CUMULATIVE GPA PER TERM
-   * For each term in chronological order, we calculate what your
-   * cumulative GPA was up to and including that term.
-   *
-   * This lets us display how your GPA evolved over time:
-   *   After T1: 4.30 (just one A+ course)
-   *   After T2: 3.80 (added a B+, average of 4.3 and 3.3)
-   *   After T3: 3.87 (added an A, average of 4.3, 3.3, and 4.0)
-   *
-   * We accumulate courses term by term into allCoursesUpToNow,
-   * then compute the average at each step.
-   */
-  const runningCumulative = {};
-  let allCoursesUpToNow = [];
-  sortedTerms.forEach((t) => {
-    allCoursesUpToNow = [...allCoursesUpToNow, ...termGroups[t]];
-    runningCumulative[t] =
-      allCoursesUpToNow.reduce((sum, c) => sum + GRADE_MAP[c.grade], 0) /
-      allCoursesUpToNow.length;
-  });
+    /* === EMPTY STATE: shown when no courses exist === */
+    .empty-state { text-align: center; padding: 48px 24px; color: #94a3b8; }
+    .empty-state .icon { font-size: 40px; margin-bottom: 12px; }
+    .empty-state p { font-size: 16px; font-weight: 500; color: #64748b; }
+    .empty-state .sub { font-size: 13px; margin-top: 4px; color: #94a3b8; font-weight: 400; }
 
-  /**
-   * formValid — Boolean: true only if ALL 4 form fields have a value.
-   * Controls whether the submit button is clickable or greyed out.
-   *
-   * .trim() removes whitespace, so "  " counts as empty.
-   * For dropdowns (grade, term), empty string "" is falsy.
-   */
-  const formValid = courseName.trim() && courseCode.trim() && grade && term;
+    /* === TERM CARDS: one card per academic term === */
+    .term-card { margin-bottom: 18px; animation: slideUp 0.4s ease both; }
+    .term-header {
+      padding: 16px 20px; border-bottom: 1px solid #f1f5f9;
+      display: flex; justify-content: space-between;
+      align-items: center; flex-wrap: wrap; gap: 10px;
+    }
+    .term-header h3 { font-size: 15px; font-weight: 600; color: #1e293b; margin: 0; }
+    .term-header .course-count { font-size: 12px; color: #94a3b8; }
+    .gpa-stats { display: flex; gap: 16px; }
+    .gpa-stat { text-align: right; }
+    .gpa-stat .gpa-label {
+      font-size: 10px; color: #94a3b8;
+      text-transform: uppercase; letter-spacing: 0.06em; font-weight: 500;
+    }
+    .gpa-stat .gpa-value {
+      font-size: 18px; font-weight: 700;
+      font-family: 'JetBrains Mono', monospace; color: #1e293b;
+    }
+    .gpa-stat .gpa-value.indigo { color: #4f46e5; }
 
-  /* -----------------------------------------------------------------------
-     LOADING SCREEN
-     -----------------------------------------------------------------------
-     While loading is true (briefly, while reading localStorage),
-     we show a spinner instead of the main UI.
-  */
-  if (loading) {
-    return (
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          justifyContent: "center",
-          minHeight: "100vh",
-          fontFamily: fontHeading,
-          color: "#64748b",
-        }}
-      >
-        <div
-          style={{
-            width: 36,
-            height: 36,
-            border: "3px solid #e2e8f0",
-            borderTopColor: "#6366f1",
-            borderRadius: "50%",
-            animation: "spin 0.8s linear infinite",
-          }}
-        />
-        <p style={{ marginTop: 16 }}>Loading your grades...</p>
+    /* === COURSE ROW: one row per course inside a term card === */
+    .course-row {
+      padding: 12px 20px; border-bottom: 1px solid #f8fafc;
+      display: flex; align-items: center; gap: 12px; transition: background 0.15s;
+    }
+    .course-row:hover { background: #f8fafc; }
+    .course-code {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px; font-weight: 600; color: #64748b; min-width: 56px;
+    }
+    .course-name { flex: 1; font-size: 14px; color: #334155; font-weight: 500; }
+    .grade-pill {
+      padding: 3px 10px; border-radius: 6px; font-size: 13px;
+      font-weight: 700; font-family: 'JetBrains Mono', monospace;
+      min-width: 38px; text-align: center;
+    }
+    .grade-points {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 13px; color: #94a3b8; min-width: 30px; text-align: right;
+    }
+
+    /* === ICON BUTTONS: edit and delete === */
+    .btn-icon {
+      background: transparent; border: none; cursor: pointer;
+      padding: 4px 8px; border-radius: 6px; font-size: 13px; transition: all 0.15s;
+    }
+    .btn-icon:hover { background: #f1f5f9; }
+    .btn-icon.delete { color: #cbd5e1; }
+    .btn-icon.delete:hover { background: #fef2f2; color: #dc2626; }
+
+    /* === DELETE CONFIRMATION: inline Yes/No buttons === */
+    .confirm-btns button {
+      border: none; border-radius: 5px; padding: 3px 8px;
+      font-size: 11px; font-weight: 600; cursor: pointer;
+      font-family: 'DM Sans', sans-serif; margin-left: 3px;
+    }
+    .confirm-btns .yes { background: #dc2626; color: white; }
+    .confirm-btns .no { background: #f1f5f9; color: #64748b; font-weight: 500; }
+
+    /* === RESET BUTTON === */
+    .reset-area { text-align: center; margin-top: 24px; }
+    .btn-reset {
+      background: transparent; color: #94a3b8; border: none;
+      font-size: 13px; cursor: pointer; font-family: 'DM Sans', sans-serif;
+      padding: 8px 16px; border-radius: 8px;
+    }
+    .btn-reset:hover { color: #ef4444; }
+    .reset-confirm {
+      display: inline-flex; align-items: center; gap: 10px;
+      background: #fef2f2; padding: 10px 18px; border-radius: 10px;
+      animation: fadeIn 0.2s ease;
+    }
+    .reset-confirm span { font-size: 13px; color: #dc2626; font-weight: 500; }
+    .reset-confirm .confirm-yes {
+      background: #dc2626; color: white; border: none; border-radius: 6px;
+      padding: 5px 14px; font-size: 12px; font-weight: 600;
+      cursor: pointer; font-family: 'DM Sans', sans-serif;
+    }
+    .reset-confirm .confirm-no {
+      background: white; color: #64748b; border: 1px solid #e2e8f0;
+      border-radius: 6px; padding: 5px 14px; font-size: 12px;
+      font-weight: 500; cursor: pointer; font-family: 'DM Sans', sans-serif;
+    }
+
+    /* === GRADE REFERENCE: collapsible table at the bottom === */
+    .grade-ref summary {
+      padding: 14px 20px; font-size: 13px; font-weight: 600;
+      color: #64748b; cursor: pointer; user-select: none;
+    }
+    .grade-ref .grid {
+      padding: 0 20px 16px; display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 6px;
+    }
+    .grade-ref .item {
+      display: flex; justify-content: space-between;
+      align-items: center; padding: 6px 10px; border-radius: 7px; font-size: 13px;
+    }
+    .grade-ref .item .letter { font-weight: 600; }
+    .grade-ref .item .pts { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #64748b; }
+
+    /* === TOAST: popup notification at bottom center === */
+    .toast {
+      position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+      background: #1e293b; color: white; padding: 10px 20px; border-radius: 10px;
+      font-size: 14px; font-weight: 500; z-index: 999; animation: toastSlide 0.3s ease;
+      display: flex; align-items: center; gap: 6px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.15);
+    }
+    .toast .check { color: #34d399; }
+
+    /* === RESPONSIVE: stack form fields on small screens === */
+    @media (max-width: 500px) {
+      .form-grid { grid-template-columns: 1fr; }
+      .header { flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Toast popup (hidden by default) -->
+  <div id="toast" class="toast" style="display:none;">
+    <span class="check">✓</span>
+    <span id="toast-msg"></span>
+  </div>
+
+  <div class="container">
+
+    <!-- Header with title and cumulative GPA badge -->
+    <div class="header">
+      <div>
+        <h1>GPA Tracker</h1>
+        <p class="subtitle">AY 25/26 — AY 28/29</p>
       </div>
-    );
-  }
-
-  /* -----------------------------------------------------------------------
-     MAIN RENDER
-     -----------------------------------------------------------------------
-     Everything below is the JSX that React converts into actual HTML.
-     The structure is:
-       1. Toast notification (conditional)
-       2. Header + cumulative GPA badge
-       3. Add/Edit course form
-       4. Empty state OR term-by-term course cards
-       5. Reset all button
-       6. Grade reference table
-  */
-  return (
-    <div style={{ minHeight: "100vh", padding: "24px 16px 80px" }}>
-      {/* ================================================================
-          TOAST NOTIFICATION
-          Appears at the bottom center. Only renders when toast is not null.
-          ================================================================ */}
-      {toast && (
-        <div
-          style={{
-            position: "fixed",
-            bottom: 24,
-            left: "50%",
-            transform: "translateX(-50%)",
-            background: "#1e293b",
-            color: "white",
-            padding: "10px 20px",
-            borderRadius: 10,
-            fontSize: 14,
-            fontWeight: 500,
-            zIndex: 999,
-            animation: "toastSlide 0.3s ease",
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            boxShadow: "0 8px 24px rgba(0,0,0,0.15)",
-          }}
-        >
-          <span style={{ color: "#34d399" }}>✓</span>
-          {toast}
-        </div>
-      )}
-
-      {/* ================================================================
-          CENTERED CONTAINER — max width 720px
-          ================================================================ */}
-      <div style={{ maxWidth: 720, margin: "0 auto" }}>
-        {/* ---- HEADER SECTION ---- */}
-        <div
-          style={{
-            marginBottom: 28,
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "flex-start",
-            flexWrap: "wrap",
-            gap: 16,
-          }}
-        >
-          <div>
-            <h1
-              style={{
-                fontSize: 28,
-                fontWeight: 700,
-                color: "#0f172a",
-                letterSpacing: "-0.02em",
-                margin: 0,
-              }}
-            >
-              GPA Tracker
-            </h1>
-            <p style={{ fontSize: 14, color: "#94a3b8", marginTop: 4 }}>
-              AY 25/26 — AY 28/29
-            </p>
-          </div>
-
-          {/* ---- CUMULATIVE GPA BADGE ----
-              Gradient card showing overall GPA.
-              Only renders when there's at least 1 course. */}
-          {courses.length > 0 && (
-            <div
-              style={{
-                background: "linear-gradient(135deg, #4f46e5, #6366f1)",
-                color: "white",
-                borderRadius: 14,
-                padding: "14px 22px",
-                textAlign: "center",
-                minWidth: 140,
-                boxShadow: "0 4px 16px rgba(99,102,241,0.25)",
-              }}
-            >
-              <div
-                style={{
-                  fontSize: 11,
-                  fontWeight: 500,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.08em",
-                  opacity: 0.85,
-                }}
-              >
-                Cumulative GPA
-              </div>
-              <div
-                style={{
-                  fontSize: 32,
-                  fontWeight: 700,
-                  fontFamily: fontMono,
-                  lineHeight: 1.2,
-                  marginTop: 2,
-                }}
-              >
-                {cumulativeGPA.toFixed(2)}
-              </div>
-              <div style={{ fontSize: 11, opacity: 0.7, marginTop: 2 }}>
-                {courses.length} course{courses.length !== 1 ? "s" : ""} total
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* ================================================================
-            ADD / EDIT COURSE FORM
-            ================================================================
-            4 fields in a 2×2 grid. The form switches between "Add" and
-            "Edit" mode based on whether editingId is null or not. */}
-        <div
-          ref={formRef}
-          style={{
-            background: "white",
-            borderRadius: 14,
-            padding: 24,
-            marginBottom: 28,
-            border: "1px solid #e2e8f0",
-            boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
-          }}
-        >
-          <h2
-            style={{
-              fontSize: 16,
-              fontWeight: 600,
-              color: "#1e293b",
-              margin: "0 0 18px",
-            }}
-          >
-            {editingId ? "✏️ Edit Course" : "➕ Add Course"}
-          </h2>
-
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: 14,
-            }}
-          >
-            {/* Course Name field */}
-            <div>
-              <label style={labelStyle}>Course Name</label>
-              <input
-                style={inputStyle}
-                placeholder="e.g. Database Management"
-                value={courseName}
-                onChange={(e) => setCourseName(e.target.value)}
-              />
-            </div>
-
-            {/* Course Code field */}
-            <div>
-              <label style={labelStyle}>Course Code</label>
-              <input
-                style={inputStyle}
-                placeholder="e.g. IS112"
-                value={courseCode}
-                onChange={(e) => setCourseCode(e.target.value)}
-              />
-            </div>
-
-            {/* Grade dropdown — shows "A+ (4.3)", "A (4.0)", etc. */}
-            <div>
-              <label style={labelStyle}>Grade</label>
-              <select
-                style={inputStyle}
-                value={grade}
-                onChange={(e) => setGrade(e.target.value)}
-              >
-                <option value="">Select grade</option>
-                {GRADES.map((g) => (
-                  <option key={g} value={g}>
-                    {g} ({GRADE_MAP[g].toFixed(1)})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Term dropdown */}
-            <div>
-              <label style={labelStyle}>Term</label>
-              <select
-                style={inputStyle}
-                value={term}
-                onChange={(e) => setTerm(e.target.value)}
-              >
-                <option value="">Select term</option>
-                {TERMS.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Buttons row */}
-          <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
-            {/* Submit button — greyed out when form is incomplete */}
-            <button
-              className="btn-primary"
-              onClick={handleSubmit}
-              disabled={!formValid}
-              style={{
-                padding: "10px 24px",
-                background: formValid ? "#4f46e5" : "#cbd5e1",
-                color: "white",
-                border: "none",
-                borderRadius: 9,
-                fontSize: 14,
-                fontWeight: 600,
-                fontFamily: fontHeading,
-                cursor: formValid ? "pointer" : "not-allowed",
-                transition: "all 0.2s",
-              }}
-            >
-              {editingId ? "Save Changes" : "Add Course"}
-            </button>
-
-            {/* Cancel button — only visible during editing */}
-            {editingId && (
-              <button
-                className="btn-ghost"
-                onClick={cancelEdit}
-                style={{
-                  padding: "10px 18px",
-                  background: "transparent",
-                  color: "#64748b",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: 9,
-                  fontSize: 14,
-                  fontWeight: 500,
-                  fontFamily: fontHeading,
-                  cursor: "pointer",
-                  transition: "all 0.2s",
-                }}
-              >
-                Cancel
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* ================================================================
-            EMPTY STATE — shown when no courses exist yet
-            ================================================================ */}
-        {courses.length === 0 && (
-          <div
-            style={{
-              textAlign: "center",
-              padding: "48px 24px",
-              color: "#94a3b8",
-            }}
-          >
-            <div style={{ fontSize: 40, marginBottom: 12 }}>📚</div>
-            <p style={{ fontSize: 16, fontWeight: 500, color: "#64748b" }}>
-              No courses added yet
-            </p>
-            <p style={{ fontSize: 13, marginTop: 4 }}>
-              Add your first completed module above to start tracking
-            </p>
-          </div>
-        )}
-
-        {/* ================================================================
-            TERM CARDS — one card per term containing its courses
-            ================================================================
-            sortedTerms is an array of term names in chronological order.
-            .map() renders a card for each term that has courses. */}
-        {sortedTerms.map((termName, termIndex) => {
-          const termCourses = termGroups[termName]; // courses in this term
-          const tGPA = getTermGPA(termCourses); // this term's average
-          const cumGPA = runningCumulative[termName]; // cumulative up to here
-
-          return (
-            <div
-              key={termName}
-              className="term-section"
-              style={{
-                background: "white",
-                borderRadius: 14,
-                marginBottom: 18,
-                border: "1px solid #e2e8f0",
-                boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
-                overflow: "hidden",
-                /* Stagger animation: each card slides up slightly after the previous */
-                animationDelay: `${termIndex * 0.08}s`,
-              }}
-            >
-              {/* ---- TERM HEADER ---- */}
-              <div
-                style={{
-                  padding: "16px 20px",
-                  borderBottom: "1px solid #f1f5f9",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  gap: 10,
-                }}
-              >
-                <div>
-                  <h3
-                    style={{
-                      fontSize: 15,
-                      fontWeight: 600,
-                      color: "#1e293b",
-                      margin: 0,
-                    }}
-                  >
-                    {termName}
-                  </h3>
-                  <span style={{ fontSize: 12, color: "#94a3b8" }}>
-                    {termCourses.length} course
-                    {termCourses.length !== 1 ? "s" : ""}
-                  </span>
-                </div>
-
-                {/* GPA stats on the right side of the header */}
-                <div style={{ display: "flex", gap: 16 }}>
-                  {/* Term GPA */}
-                  <div style={{ textAlign: "right" }}>
-                    <div
-                      style={{
-                        fontSize: 10,
-                        color: "#94a3b8",
-                        textTransform: "uppercase",
-                        letterSpacing: "0.06em",
-                        fontWeight: 500,
-                      }}
-                    >
-                      Term GPA
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 18,
-                        fontWeight: 700,
-                        fontFamily: fontMono,
-                        color: "#1e293b",
-                      }}
-                    >
-                      {tGPA.toFixed(2)}
-                    </div>
-                  </div>
-
-                  {/* Running Cumulative GPA */}
-                  <div style={{ textAlign: "right" }}>
-                    <div
-                      style={{
-                        fontSize: 10,
-                        color: "#94a3b8",
-                        textTransform: "uppercase",
-                        letterSpacing: "0.06em",
-                        fontWeight: 500,
-                      }}
-                    >
-                      Cumulative
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 18,
-                        fontWeight: 700,
-                        fontFamily: fontMono,
-                        color: "#4f46e5",
-                      }}
-                    >
-                      {cumGPA.toFixed(2)}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* ---- COURSE ROWS ---- */}
-              {termCourses.map((c) => (
-                <div
-                  key={c.id}
-                  className="course-row"
-                  style={{
-                    padding: "12px 20px",
-                    borderBottom: "1px solid #f8fafc",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 12,
-                    transition: "background 0.15s",
-                  }}
-                >
-                  {/* Course code in monospace font */}
-                  <span
-                    style={{
-                      fontFamily: fontMono,
-                      fontSize: 12,
-                      fontWeight: 600,
-                      color: "#64748b",
-                      minWidth: 56,
-                    }}
-                  >
-                    {c.code}
-                  </span>
-
-                  {/* Course name — flex:1 so it fills available space */}
-                  <span
-                    style={{
-                      flex: 1,
-                      fontSize: 14,
-                      color: "#334155",
-                      fontWeight: 500,
-                    }}
-                  >
-                    {c.name}
-                  </span>
-
-                  {/* Grade pill — colored badge */}
-                  <span
-                    style={{
-                      background: gradeBg(c.grade),
-                      color: gradeColor(c.grade),
-                      padding: "3px 10px",
-                      borderRadius: 6,
-                      fontSize: 13,
-                      fontWeight: 700,
-                      fontFamily: fontMono,
-                      minWidth: 38,
-                      textAlign: "center",
-                    }}
-                  >
-                    {c.grade}
-                  </span>
-
-                  {/* Numeric grade point */}
-                  <span
-                    style={{
-                      fontFamily: fontMono,
-                      fontSize: 13,
-                      color: "#94a3b8",
-                      minWidth: 30,
-                      textAlign: "right",
-                    }}
-                  >
-                    {GRADE_MAP[c.grade].toFixed(1)}
-                  </span>
-
-                  {/* Edit button */}
-                  <button
-                    className="btn-ghost"
-                    onClick={() => startEdit(c)}
-                    style={{
-                      background: "transparent",
-                      border: "none",
-                      color: "#94a3b8",
-                      cursor: "pointer",
-                      padding: "4px 8px",
-                      borderRadius: 6,
-                      fontSize: 13,
-                    }}
-                    title="Edit"
-                  >
-                    ✏️
-                  </button>
-
-                  {/* Delete button — shows confirmation when clicked */}
-                  {deleteConfirm === c.id ? (
-                    <span style={{ display: "flex", gap: 4 }}>
-                      <button
-                        onClick={() => deleteCourse(c.id)}
-                        style={{
-                          background: "#dc2626",
-                          color: "white",
-                          border: "none",
-                          borderRadius: 5,
-                          padding: "3px 8px",
-                          fontSize: 11,
-                          fontWeight: 600,
-                          cursor: "pointer",
-                          fontFamily: fontHeading,
-                        }}
-                      >
-                        Yes
-                      </button>
-                      <button
-                        onClick={() => setDeleteConfirm(null)}
-                        style={{
-                          background: "#f1f5f9",
-                          color: "#64748b",
-                          border: "none",
-                          borderRadius: 5,
-                          padding: "3px 8px",
-                          fontSize: 11,
-                          fontWeight: 500,
-                          cursor: "pointer",
-                          fontFamily: fontHeading,
-                        }}
-                      >
-                        No
-                      </button>
-                    </span>
-                  ) : (
-                    <button
-                      className="btn-danger"
-                      onClick={() => setDeleteConfirm(c.id)}
-                      style={{
-                        background: "transparent",
-                        border: "none",
-                        color: "#cbd5e1",
-                        cursor: "pointer",
-                        padding: "4px 8px",
-                        borderRadius: 6,
-                        fontSize: 13,
-                      }}
-                      title="Delete"
-                    >
-                      🗑️
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          );
-        })}
-
-        {/* ================================================================
-            RESET ALL BUTTON
-            ================================================================
-            Only appears when courses exist. Two-step confirmation. */}
-        {courses.length > 0 && (
-          <div style={{ textAlign: "center", marginTop: 24 }}>
-            {resetConfirm ? (
-              <div
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 10,
-                  background: "#fef2f2",
-                  padding: "10px 18px",
-                  borderRadius: 10,
-                  animation: "fadeIn 0.2s ease",
-                }}
-              >
-                <span
-                  style={{ fontSize: 13, color: "#dc2626", fontWeight: 500 }}
-                >
-                  Delete all courses?
-                </span>
-                <button
-                  onClick={resetAll}
-                  style={{
-                    background: "#dc2626",
-                    color: "white",
-                    border: "none",
-                    borderRadius: 6,
-                    padding: "5px 14px",
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    fontFamily: fontHeading,
-                  }}
-                >
-                  Confirm
-                </button>
-                <button
-                  onClick={() => setResetConfirm(false)}
-                  style={{
-                    background: "white",
-                    color: "#64748b",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: 6,
-                    padding: "5px 14px",
-                    fontSize: 12,
-                    fontWeight: 500,
-                    cursor: "pointer",
-                    fontFamily: fontHeading,
-                  }}
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <button
-                onClick={() => setResetConfirm(true)}
-                style={{
-                  background: "transparent",
-                  color: "#94a3b8",
-                  border: "none",
-                  fontSize: 13,
-                  cursor: "pointer",
-                  fontFamily: fontHeading,
-                  padding: "8px 16px",
-                  borderRadius: 8,
-                }}
-                onMouseOver={(e) => (e.target.style.color = "#ef4444")}
-                onMouseOut={(e) => (e.target.style.color = "#94a3b8")}
-              >
-                Reset All Data
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* ================================================================
-            GRADE REFERENCE TABLE (collapsible)
-            ================================================================
-            Uses the native HTML <details>/<summary> elements for
-            expand/collapse — no JavaScript needed. Shows every grade
-            and its point value as a quick lookup. */}
-        <details
-          style={{
-            marginTop: 32,
-            background: "white",
-            borderRadius: 14,
-            border: "1px solid #e2e8f0",
-            overflow: "hidden",
-          }}
-        >
-          <summary
-            style={{
-              padding: "14px 20px",
-              fontSize: 13,
-              fontWeight: 600,
-              color: "#64748b",
-              cursor: "pointer",
-              userSelect: "none",
-            }}
-          >
-            📊 Grade Point Reference
-          </summary>
-          <div
-            style={{
-              padding: "0 20px 16px",
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(80px, 1fr))",
-              gap: 6,
-            }}
-          >
-            {GRADES.map((g) => (
-              <div
-                key={g}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "6px 10px",
-                  borderRadius: 7,
-                  background: gradeBg(g),
-                  fontSize: 13,
-                }}
-              >
-                <span style={{ fontWeight: 600, color: gradeColor(g) }}>
-                  {g}
-                </span>
-                <span style={{ fontFamily: fontMono, fontSize: 12, color: "#64748b" }}>
-                  {GRADE_MAP[g].toFixed(1)}
-                </span>
-              </div>
-            ))}
-          </div>
-        </details>
+      <div id="cum-badge" class="cum-badge">
+        <div class="label">Cumulative GPA</div>
+        <div class="value" id="cum-value">0.00</div>
+        <div class="count" id="cum-count">0 courses total</div>
       </div>
     </div>
-  );
-}
 
-/** Export the component so main.jsx can import and render it */
-export default App;
+    <!-- Add / Edit course form -->
+    <div class="card form-card" id="form-card">
+      <h2 id="form-title">➕ Add Course</h2>
+      <div class="form-grid">
+        <div>
+          <label for="inp-name">Course Name</label>
+          <input id="inp-name" placeholder="e.g. Database Management" />
+        </div>
+        <div>
+          <label for="inp-code">Course Code</label>
+          <input id="inp-code" placeholder="e.g. IS112" />
+        </div>
+        <div>
+          <label for="inp-grade">Grade</label>
+          <select id="inp-grade"><option value="">Select grade</option></select>
+        </div>
+        <div>
+          <label for="inp-term">Term</label>
+          <select id="inp-term"><option value="">Select term</option></select>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button class="btn-primary" id="btn-submit" onclick="handleSubmit()">Add Course</button>
+        <button class="btn-cancel" id="btn-cancel" onclick="cancelEdit()">Cancel</button>
+      </div>
+    </div>
+
+    <!-- Course list (built by JavaScript) -->
+    <div id="course-list"></div>
+
+    <!-- Reset button area (built by JavaScript) -->
+    <div id="reset-area"></div>
+
+    <!-- Collapsible grade reference table -->
+    <details class="card grade-ref">
+      <summary>📊 Grade Point Reference</summary>
+      <div class="grid" id="grade-ref-grid"></div>
+    </details>
+
+  </div>
+
+  <script>
+    /* ==================================================================
+       GRADE MAP: converts letter grades to numeric grade points
+       e.g. "A+" -> 4.3, "B+" -> 3.3, "F" -> 0
+       ================================================================== */
+    var GRADE_MAP = {
+      "A+": 4.3, "A": 4.0, "A-": 3.7,
+      "B+": 3.3, "B": 3.0, "B-": 2.7,
+      "C+": 2.3, "C": 2.0, "C-": 1.7,
+      "D+": 1.3, "D": 1.0, "F": 0
+    };
+
+    /* Array of all grade letters for populating the dropdown */
+    var GRADES = Object.keys(GRADE_MAP);
+
+    /* ==================================================================
+       TERMS: all 8 terms in a 4-year degree starting AY 25/26
+       2 terms per academic year (T1 and T2)
+       ================================================================== */
+    var TERMS = [
+      "AY 25/26 T1", "AY 25/26 T2",
+      "AY 26/27 T1", "AY 26/27 T2",
+      "AY 27/28 T1", "AY 27/28 T2",
+      "AY 28/29 T1", "AY 28/29 T2"
+    ];
+
+    /* Maps each term to an index (0-7) for sorting chronologically */
+    var TERM_ORDER = {};
+    TERMS.forEach(function(t, i) { TERM_ORDER[t] = i; });
+
+    /* ==================================================================
+       APP STATE
+       courses: the main data array, saved to localStorage
+       editingId: which course is being edited (null = adding new)
+       ================================================================== */
+    var courses = [];
+    var editingId = null;
+
+    /* ==================================================================
+       HELPERS: return colors based on grade quality
+       Used for the colored grade pill badges
+       ================================================================== */
+    function gradeColor(grade) {
+      var pt = GRADE_MAP[grade];
+      if (pt >= 4.0) return "#059669"; /* green for A range */
+      if (pt >= 3.3) return "#2563eb"; /* blue for B+ */
+      if (pt >= 2.7) return "#7c3aed"; /* purple for B range */
+      if (pt >= 2.0) return "#d97706"; /* amber for C range */
+      if (pt >= 1.0) return "#ea580c"; /* orange for D range */
+      return "#dc2626";                /* red for F */
+    }
+
+    function gradeBg(grade) {
+      var pt = GRADE_MAP[grade];
+      if (pt >= 4.0) return "#ecfdf5"; /* light green */
+      if (pt >= 3.3) return "#eff6ff"; /* light blue */
+      if (pt >= 2.7) return "#f5f3ff"; /* light purple */
+      if (pt >= 2.0) return "#fffbeb"; /* light amber */
+      if (pt >= 1.0) return "#fff7ed"; /* light orange */
+      return "#fef2f2";                /* light red */
+    }
+
+    /* ==================================================================
+       LOCALSTORAGE: load saved courses when page opens,
+       save courses whenever data changes
+       ================================================================== */
+    function loadCourses() {
+      try {
+        var saved = localStorage.getItem("gpa-courses");
+        if (saved) courses = JSON.parse(saved);
+      } catch (e) {
+        console.error("Error loading:", e);
+      }
+    }
+
+    function saveCourses() {
+      try {
+        localStorage.setItem("gpa-courses", JSON.stringify(courses));
+      } catch (e) {
+        console.error("Error saving:", e);
+      }
+    }
+
+    /* ==================================================================
+       TOAST: shows a small popup message at the bottom of the screen
+       disappears after 2.2 seconds
+       ================================================================== */
+    var toastTimer;
+    function showToast(msg) {
+      var el = document.getElementById("toast");
+      document.getElementById("toast-msg").textContent = msg;
+      el.style.display = "flex";
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function() { el.style.display = "none"; }, 2200);
+    }
+
+    /* ==================================================================
+       POPULATE DROPDOWNS: fills the grade and term <select> elements
+       with options. Runs once when the page loads.
+       ================================================================== */
+    function populateDropdowns() {
+      var gradeSelect = document.getElementById("inp-grade");
+      GRADES.forEach(function(g) {
+        var opt = document.createElement("option");
+        opt.value = g;
+        opt.textContent = g + " (" + GRADE_MAP[g].toFixed(1) + ")";
+        gradeSelect.appendChild(opt);
+      });
+
+      var termSelect = document.getElementById("inp-term");
+      TERMS.forEach(function(t) {
+        var opt = document.createElement("option");
+        opt.value = t;
+        opt.textContent = t;
+        termSelect.appendChild(opt);
+      });
+    }
+
+    /* ==================================================================
+       POPULATE GRADE REFERENCE: builds the collapsible grade table
+       at the bottom of the page. Runs once on page load.
+       ================================================================== */
+    function populateGradeRef() {
+      var grid = document.getElementById("grade-ref-grid");
+      GRADES.forEach(function(g) {
+        var div = document.createElement("div");
+        div.className = "item";
+        div.style.background = gradeBg(g);
+        div.innerHTML =
+          '<span class="letter" style="color:' + gradeColor(g) + '">' + g + '</span>' +
+          '<span class="pts">' + GRADE_MAP[g].toFixed(1) + '</span>';
+        grid.appendChild(div);
+      });
+    }
+
+    /* ==================================================================
+       CHECK FORM VALIDITY: enables the submit button only when
+       all 4 fields (name, code, grade, term) are filled in
+       ================================================================== */
+    function checkFormValid() {
+      var name = document.getElementById("inp-name").value.trim();
+      var code = document.getElementById("inp-code").value.trim();
+      var grade = document.getElementById("inp-grade").value;
+      var term = document.getElementById("inp-term").value;
+      var btn = document.getElementById("btn-submit");
+
+      if (name && code && grade && term) {
+        btn.classList.add("active");
+        btn.disabled = false;
+      } else {
+        btn.classList.remove("active");
+        btn.disabled = true;
+      }
+    }
+
+    /* ==================================================================
+       HANDLE SUBMIT: called when "Add Course" or "Save Changes" is clicked
+
+       ADD MODE (editingId is null):
+         Creates a new course object with a unique timestamp ID
+         and appends it to the courses array.
+
+       EDIT MODE (editingId is set):
+         Finds the course with the matching ID and updates its fields.
+
+       After either action, clears the form and re-renders.
+       ================================================================== */
+    function handleSubmit() {
+      var name = document.getElementById("inp-name").value.trim();
+      var code = document.getElementById("inp-code").value.trim();
+      var grade = document.getElementById("inp-grade").value;
+      var term = document.getElementById("inp-term").value;
+
+      if (!name || !code || !grade || !term) return;
+
+      if (editingId !== null) {
+        /* EDIT MODE: find and update the existing course */
+        var course = courses.find(function(c) { return c.id === editingId; });
+        if (course) {
+          course.name = name;
+          course.code = code.toUpperCase();
+          course.grade = grade;
+          course.term = term;
+        }
+        editingId = null;
+        showToast("Course updated");
+      } else {
+        /* ADD MODE: create new course with timestamp as unique ID */
+        courses.push({
+          id: Date.now(),
+          name: name,
+          code: code.toUpperCase(),
+          grade: grade,
+          term: term
+        });
+        showToast("Course added");
+      }
+
+      /* Clear the form fields */
+      document.getElementById("inp-name").value = "";
+      document.getElementById("inp-code").value = "";
+      document.getElementById("inp-grade").value = "";
+      document.getElementById("inp-term").value = "";
+      document.getElementById("form-title").textContent = "➕ Add Course";
+      document.getElementById("btn-submit").textContent = "Add Course";
+      document.getElementById("btn-cancel").style.display = "none";
+      checkFormValid();
+
+      saveCourses();
+      render();
+    }
+
+    /* ==================================================================
+       START EDIT: populates the form with a course's existing data
+       so the user can modify it
+       ================================================================== */
+    function startEdit(id) {
+      var c = courses.find(function(x) { return x.id === id; });
+      if (!c) return;
+
+      editingId = id;
+      document.getElementById("inp-name").value = c.name;
+      document.getElementById("inp-code").value = c.code;
+      document.getElementById("inp-grade").value = c.grade;
+      document.getElementById("inp-term").value = c.term;
+      document.getElementById("form-title").textContent = "✏️ Edit Course";
+      document.getElementById("btn-submit").textContent = "Save Changes";
+      document.getElementById("btn-cancel").style.display = "inline-block";
+      checkFormValid();
+
+      /* Scroll to the form so user can see it */
+      document.getElementById("form-card").scrollIntoView({ behavior: "smooth" });
+    }
+
+    /* ==================================================================
+       CANCEL EDIT: clears form and goes back to "Add" mode
+       ================================================================== */
+    function cancelEdit() {
+      editingId = null;
+      document.getElementById("inp-name").value = "";
+      document.getElementById("inp-code").value = "";
+      document.getElementById("inp-grade").value = "";
+      document.getElementById("inp-term").value = "";
+      document.getElementById("form-title").textContent = "➕ Add Course";
+      document.getElementById("btn-submit").textContent = "Add Course";
+      document.getElementById("btn-cancel").style.display = "none";
+      checkFormValid();
+    }
+
+    /* ==================================================================
+       DELETE COURSE: removes a course from the array by ID
+       ================================================================== */
+    function deleteCourse(id) {
+      courses = courses.filter(function(c) { return c.id !== id; });
+      saveCourses();
+      render();
+      showToast("Course removed");
+    }
+
+    /* ==================================================================
+       SHOW DELETE CONFIRM: re-renders with Yes/No buttons for that course
+       ================================================================== */
+    function showDeleteConfirm(id) {
+      render(id);
+    }
+
+    /* ==================================================================
+       RESET ALL: deletes every course and clears localStorage
+       ================================================================== */
+    function resetAll() {
+      courses = [];
+      localStorage.removeItem("gpa-courses");
+      render();
+      showToast("All data cleared");
+    }
+
+    /* ==================================================================
+       RENDER: the main function that rebuilds all the HTML from data
+
+       This reads the `courses` array and generates:
+       1. The cumulative GPA badge
+       2. Term cards grouped chronologically
+       3. Course rows inside each term card with grade pills
+       4. Term GPA and running cumulative GPA per term
+       5. Reset button
+
+       Called every time data changes (add, edit, delete).
+       ================================================================== */
+    function render(deleteConfirmId) {
+      var listEl = document.getElementById("course-list");
+      var resetEl = document.getElementById("reset-area");
+      var badge = document.getElementById("cum-badge");
+
+      /* --- Calculate and display cumulative GPA --- */
+      if (courses.length > 0) {
+        var total = 0;
+        courses.forEach(function(c) { total += GRADE_MAP[c.grade]; });
+        var cumGPA = total / courses.length;
+        document.getElementById("cum-value").textContent = cumGPA.toFixed(2);
+        document.getElementById("cum-count").textContent =
+          courses.length + " course" + (courses.length !== 1 ? "s" : "") + " total";
+        badge.classList.add("visible");
+      } else {
+        badge.classList.remove("visible");
+      }
+
+      /* --- Show empty state if no courses --- */
+      if (courses.length === 0) {
+        listEl.innerHTML =
+          '<div class="empty-state">' +
+            '<div class="icon">📚</div>' +
+            '<p>No courses added yet</p>' +
+            '<p class="sub">Add your first completed module above to start tracking</p>' +
+          '</div>';
+        resetEl.innerHTML = "";
+        return;
+      }
+
+      /* --- Group courses by term --- */
+      var groups = {};
+      courses.forEach(function(c) {
+        if (!groups[c.term]) groups[c.term] = [];
+        groups[c.term].push(c);
+      });
+
+      /* --- Sort terms chronologically using TERM_ORDER --- */
+      var sortedTerms = Object.keys(groups).sort(function(a, b) {
+        return (TERM_ORDER[a] !== undefined ? TERM_ORDER[a] : 99) -
+               (TERM_ORDER[b] !== undefined ? TERM_ORDER[b] : 99);
+      });
+
+      /* --- Calculate running cumulative GPA per term ---
+         After each term, what is the cumulative GPA so far?
+         e.g. After T1: 4.30, After T2: 3.80, After T3: 3.87 */
+      var runCum = {};
+      var allSoFar = [];
+      sortedTerms.forEach(function(t) {
+        allSoFar = allSoFar.concat(groups[t]);
+        var s = 0;
+        allSoFar.forEach(function(c) { s += GRADE_MAP[c.grade]; });
+        runCum[t] = s / allSoFar.length;
+      });
+
+      /* --- Build HTML string for all term cards --- */
+      var html = "";
+
+      sortedTerms.forEach(function(termName, idx) {
+        var termCourses = groups[termName];
+
+        /* Calculate this term's GPA */
+        var termTotal = 0;
+        termCourses.forEach(function(c) { termTotal += GRADE_MAP[c.grade]; });
+        var tGPA = termTotal / termCourses.length;
+        var cumGPA = runCum[termName];
+
+        /* Start term card */
+        html += '<div class="card term-card" style="animation-delay:' + (idx * 0.08) + 's">';
+
+        /* Term header: name, count, term GPA, cumulative GPA */
+        html += '<div class="term-header">';
+        html += '<div>';
+        html += '<h3>' + termName + '</h3>';
+        html += '<span class="course-count">' + termCourses.length +
+                ' course' + (termCourses.length !== 1 ? 's' : '') + '</span>';
+        html += '</div>';
+        html += '<div class="gpa-stats">';
+        html += '<div class="gpa-stat">';
+        html += '<div class="gpa-label">Term GPA</div>';
+        html += '<div class="gpa-value">' + tGPA.toFixed(2) + '</div>';
+        html += '</div>';
+        html += '<div class="gpa-stat">';
+        html += '<div class="gpa-label">Cumulative</div>';
+        html += '<div class="gpa-value indigo">' + cumGPA.toFixed(2) + '</div>';
+        html += '</div>';
+        html += '</div>';
+        html += '</div>';
+
+        /* Course rows inside this term */
+        termCourses.forEach(function(c) {
+          html += '<div class="course-row">';
+          html += '<span class="course-code">' + c.code + '</span>';
+          html += '<span class="course-name">' + c.name + '</span>';
+          html += '<span class="grade-pill" style="background:' +
+                  gradeBg(c.grade) + ';color:' + gradeColor(c.grade) + '">' +
+                  c.grade + '</span>';
+          html += '<span class="grade-points">' + GRADE_MAP[c.grade].toFixed(1) + '</span>';
+          html += '<button class="btn-icon" onclick="startEdit(' + c.id + ')" title="Edit">✏️</button>';
+
+          /* Delete button: shows Yes/No if this course is pending confirmation */
+          if (deleteConfirmId === c.id) {
+            html += '<span class="confirm-btns">';
+            html += '<button class="yes" onclick="deleteCourse(' + c.id + ')">Yes</button>';
+            html += '<button class="no" onclick="render()">No</button>';
+            html += '</span>';
+          } else {
+            html += '<button class="btn-icon delete" onclick="showDeleteConfirm(' +
+                    c.id + ')" title="Delete">🗑️</button>';
+          }
+
+          html += '</div>';
+        });
+
+        html += '</div>'; /* close term card */
+      });
+
+      listEl.innerHTML = html;
+
+      /* --- Reset All button --- */
+      resetEl.innerHTML =
+        '<div class="reset-area">' +
+          '<button class="btn-reset" onclick="this.parentElement.innerHTML=\'' +
+            '<div class=&quot;reset-confirm&quot;>' +
+              '<span>Delete all courses?</span>' +
+              '<button class=&quot;confirm-yes&quot; onclick=&quot;resetAll()&quot;>Confirm</button>' +
+              '<button class=&quot;confirm-no&quot; onclick=&quot;render()&quot;>Cancel</button>' +
+            '</div>\'">' +
+            'Reset All Data' +
+          '</button>' +
+        '</div>';
+    }
+
+    /* ==================================================================
+       INITIALIZATION: runs once when the page finishes loading
+
+       1. Load any saved courses from localStorage
+       2. Fill the grade and term dropdowns with options
+       3. Build the grade reference table
+       4. Set up input listeners to enable/disable the submit button
+       5. Render the initial view
+       ================================================================== */
+    window.addEventListener("DOMContentLoaded", function() {
+      loadCourses();
+      populateDropdowns();
+      populateGradeRef();
+      checkFormValid();
+
+      /* Listen for typing/selection changes to enable/disable submit */
+      ["inp-name", "inp-code", "inp-grade", "inp-term"].forEach(function(id) {
+        document.getElementById(id).addEventListener("input", checkFormValid);
+        document.getElementById(id).addEventListener("change", checkFormValid);
+      });
+
+      render();
+    });
+  </script>
+
+</body>
+</html>
